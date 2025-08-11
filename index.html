@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="theme-color" content="#0f172a"/>
+  <title>BikeShop Matías</title>
+  <link rel="manifest" href="manifest.json">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="icon" href="icon-192.png">
+</head>
+<body class="bg-slate-50">
+  <div id="root"></div>
+
+  <!-- React 18 y Babel -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+
+  <!-- App -->
+  <script type="text/babel" data-presets="react">
+    import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// BikeShop Lite — versión PWA instalable
+// ✅ LocalStorage, offline, export/import JSON
+// ✅ Manifest + Service Worker inyectados dinámicamente (sin archivos extra)
+// ✅ Botón “Instalar” (Android/desktop) y ayuda “Agregar a inicio” (iOS)
+
+function usePWA() {
+  const [canInstall, setCanInstall] = React.useState(false);
+  const installEventRef = React.useRef(null);
+  const [isStandalone, setIsStandalone] = React.useState(false);
+
+  React.useEffect(() => {
+    const checkStandalone = () => {
+      const media = window.matchMedia('(display-mode: standalone)').matches;
+      const ios = window.navigator.standalone === true;
+      setIsStandalone(media || ios);
+    };
+    checkStandalone();
+    window.addEventListener('DOMContentLoaded', checkStandalone);
+    window.addEventListener('visibilitychange', checkStandalone);
+
+    const manifest = {
+      name: 'BikeShop Matías',
+      short_name: 'BikeShop',
+      start_url: '.',
+      display: 'standalone',
+      background_color: '#0ea5e9',
+      theme_color: '#0f172a',
+      icons: [
+        { src: iconDataURL('#0f172a','#ffffff'), sizes: '192x192', type: 'image/png' },
+        { src: iconDataURL('#0f172a','#ffffff',512), sizes: '512x512', type: 'image/png' }
+      ]
+    };
+    const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('link');
+    link.rel = 'manifest';
+    link.href = url;
+    document.head.appendChild(link);
+
+    if ('serviceWorker' in navigator) {
+      const swCode = `
+        const CACHE = 'bikeshop-lite-v1';
+        const ASSETS = ['.', '/'];
+        self.addEventListener('install', (e) => {
+          e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+        });
+        self.addEventListener('activate', (e) => {
+          e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))));
+          self.clients.claim();
+        });
+        self.addEventListener('fetch', (e) => {
+          const req = e.request;
+          if (req.method !== 'GET') return;
+          e.respondWith(
+            caches.match(req).then(cached => cached || fetch(req).then(res => {
+              const clone = res.clone();
+              caches.open(CACHE).then(c => c.put(req, clone)).catch(()=>{});
+              return res;
+            }).catch(() => caches.match('.') || new Response('Offline', {status:503})))
+          );
+        });
+      `;
+      const swBlob = new Blob([swCode], { type: 'text/javascript' });
+      const swUrl = URL.createObjectURL(swBlob);
+      navigator.serviceWorker.register(swUrl, { scope: './' }).catch(() => {});
+    }
+
+    const onBIP = (e) => {
+      e.preventDefault();
+      installEventRef.current = e;
+      setCanInstall(true);
+    };
+    window.addEventListener('beforeinstallprompt', onBIP);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBIP);
+      document.head.removeChild(link);
+      URL.revokeObjectURL(url);
+    };
+  }, []);
+
+  const promptInstall = async () => {
+    if (!installEventRef.current) return false;
+    installEventRef.current.prompt();
+    const { outcome } = await installEventRef.current.userChoice;
+    installEventRef.current = null;
+    setCanInstall(false);
+    return outcome === 'accepted';
+  };
+
+  return { canInstall, promptInstall, isStandalone };
+}
+
+function iconDataURL(bg = '#0f172a', fg = '#ffffff', size = 192) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = bg; ctx.fillRect(0,0,size,size);
+  const r = size * 0.35; const cx = size/2; const cy = size/2;
+  ctx.strokeStyle = fg; ctx.lineWidth = size * 0.08; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.stroke();
+  ctx.lineWidth = size * 0.06; for (let i=0;i<6;i++){ const a=i*Math.PI/3; ctx.beginPath(); ctx.moveTo(cx,cy); ctx.lineTo(cx+r*Math.cos(a), cy+r*Math.sin(a)); ctx.stroke(); }
+  ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(cx, cy, size*0.05, 0, Math.PI*2); ctx.fill();
+  return canvas.toDataURL('image/png');
+}
+
+const LS_KEYS = {
+  orders: "bikeshoplite.orders.v1",
+  clients: "bikeshoplite.clients.v1",
+  inventory: "bikeshoplite.inventory.v1",
+  settings: "bikeshoplite.settings.v1",
+};
+
+const STATUSES = [
+  { id: "pending", label: "Pendiente", color: "bg-yellow-100 text-yellow-800" },
+  { id: "in_progress", label: "En reparación", color: "bg-blue-100 text-blue-800" },
+  { id: "ready", label: "Listo", color: "bg-emerald-100 text-emerald-800" },
+  { id: "delivered", label: "Entregado", color: "bg-gray-200 text-gray-700" },
+];
+
+const PAYMENT = [
+  { id: "unpaid", label: "Pendiente", color: "bg-rose-100 text-rose-800" },
+  { id: "paid", label: "Pagado", color: "bg-emerald-100 text-emerald-800" },
+];
+
+function uid(prefix = "id") {
+  return `${prefix}_${Math.random().toString(36).slice(2, 8)}_${Date.now().toString(36).slice(-4)}`;
+}
+function loadLS(key, fallback) { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch { return fallback; } }
+function saveLS(key, value) { localStorage.setItem(key, JSON.stringify(value)); }
+function pesoCLP(n) { if (n == null || isNaN(n)) return "$0"; try { return new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP',maximumFractionDigits:0}).format(n);} catch { return `$${Math.round(n)}`; } }
+
+const demoInventory = [
+  { id: uid("p"), name: "Cable freno", sku: "CF-1.5m", stock: 10, min: 2, price: 2500 },
+  { id: uid("p"), name: "Cámara 29\\"", sku: "CAM-29", stock: 8, min: 3, price: 4500 },
+  { id: uid("p"), name: "Pastillas freno", sku: "PF-ORG", stock: 6, min: 2, price: 6500 },
+  { id: uid("p"), name: "Cadena 11v", sku: "CAD-11", stock: 4, min: 2, price: 18000 },
+];
+const demoClients = [
+  { id: uid("c"), name: "Juan Pérez", phone: "+56912345678", email: "juan@example.com" },
+  { id: uid("c"), name: "María González", phone: "+56987654321", email: "maria@example.com" },
+];
+const demoOrders = [];
+
+export default function App() {
+  const { canInstall, promptInstall, isStandalone } = usePWA();
+  const [tab, setTab] = React.useState("dashboard");
+  const [orders, setOrders] = React.useState(() => loadLS(LS_KEYS.orders, demoOrders));
+  const [clients, setClients] = React.useState(() => loadLS(LS_KEYS.clients, demoClients));
+  const [inventory, setInventory] = React.useState(() => loadLS(LS_KEYS.inventory, demoInventory));
+  const [settings, setSettings] = React.useState(() => loadLS(LS_KEYS.settings, { laborRate: 15000, shopName: "BikeShop Matías", shopPhone: "", shopAddress: "" }));
+
+  React.useEffect(() => saveLS(LS_KEYS.orders, orders), [orders]);
+  React.useEffect(() => saveLS(LS_KEYS.clients, clients), [clients]);
+  React.useEffect(() => saveLS(LS_KEYS.inventory, inventory), [inventory]);
+  React.useEffect(() => saveLS(LS_KEYS.settings, settings), [settings]);
+
+  const lowStock = React.useMemo(() => inventory.filter(i => i.stock <= i.min), [inventory]);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <Topbar settings={settings} setTab={setTab} canInstall={canInstall} promptInstall={promptInstall} isStandalone={isStandalone} />
+      <div className="max-w-6xl mx-auto p-4">
+        <Tabs tab={tab} setTab={setTab} />
+        {tab === "dashboard" && (<Dashboard orders={orders} clients={clients} inventory={inventory} lowStock={lowStock} setTab={setTab} />)}
+        {tab === "orders" && (<OrdersPanel orders={orders} setOrders={setOrders} clients={clients} inventory={inventory} setInventory={setInventory} settings={settings} />)}
+        {tab === "clients" && (<ClientsPanel clients={clients} setClients={setClients} orders={orders} />)}
+        {tab === "inventory" && (<InventoryPanel inventory={inventory} setInventory={setInventory} />)}
+        {tab === "settings" && (<SettingsPanel settings={settings} setSettings={setSettings} />)}
+        {tab === "backup" && (<BackupPanel state={{ orders, clients, inventory, settings }} setState={{ setOrders, setClients, setInventory, setSettings }} />)}
+      </div>
+      <Footer />
+    </div>
+  );
+}
+
+function Topbar({ settings, setTab, canInstall, promptInstall, isStandalone }) {
+  const [showIOSHelp, setShowIOSHelp] = React.useState(false);
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+  return (
+    <header className="bg-white/70 backdrop-blur sticky top-0 z-20 border-b border-slate-200">
+      <div className="max-w-6xl mx-auto px-4 py-3 flex items-center gap-3">
+        <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white grid place-content-center text-xl font-bold">🚲</div>
+        <div className="flex-1 min-w-0">
+          <div className="font-semibold truncate">{settings.shopName || "BikeShop Matías"}</div>
+          <div className="text-xs text-slate-500">Gestión simple de taller de bicicletas {isStandalone && <span className="ml-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">App instalada</span>}</div>
+        </div>
+        {!isStandalone && (
+          <>
+            {!isIOS && canInstall && (<button onClick={promptInstall} className="px-3 py-1.5 text-sm rounded-xl bg-emerald-600 text-white hover:bg-emerald-700">Instalar</button>)}
+            {isIOS && (
+              <div className="relative">
+                <button onClick={() => setShowIOSHelp(v=>!v)} className="px-3 py-1.5 text-sm rounded-xl bg-emerald-600 text-white hover:bg-emerald-700">Agregar a inicio</button>
+                {showIOSHelp && (<div className="absolute right-0 mt-2 w-64 text-sm bg-white border rounded-xl p-3 shadow">En iPhone/iPad: botón <span className="font-medium">Compartir</span> → <span className="font-medium">“Añadir a pantalla de inicio”</span>.</div>)}
+              </div>
+            )}
+          </>
+        )}
+        <button onClick={() => setTab("backup")} className="px-3 py-1.5 text-sm rounded-xl border border-slate-300 hover:bg-slate-100">Respaldo</button>
+        <button onClick={() => setTab("settings")} className="px-3 py-1.5 text-sm rounded-xl bg-emerald-600 text-white hover:bg-emerald-700">Ajustes</button>
+      </div>
+    </header>
+  );
+}
+
+function Tabs({ tab, setTab }) {
+  const tabs = [
+    { id: "dashboard", label: "Panel" },
+    { id: "orders", label: "Órdenes" },
+    { id: "clients", label: "Clientes" },
+    { id: "inventory", label: "Inventario" },
+    { id: "settings", label: "Ajustes" },
+    { id: "backup", label: "Respaldo" },
+  ];
+  return (
+    <div className="flex gap-2 mb-4">
+      {tabs.map(t => (
+        <button key={t.id} onClick={() => setTab(t.id)}
+          className={`px-3 py-1.5 rounded-xl text-sm border ${tab === t.id ? "bg-slate-900 text-white border-slate-900" : "border-slate-300 hover:bg-slate-100"}`}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Dashboard({ orders, clients, inventory, lowStock, setTab }) {
+  const inProgress = orders.filter(o => o.status !== "delivered");
+  const today = new Date().toLocaleDateString("es-CL");
+  const ready = orders.filter(o => o.status === "ready").length;
+  const unpaid = orders.filter(o => o.payment === "unpaid").length;
+
+  return (
+    <div className="grid md:grid-cols-4 gap-3">
+      <KPI title="Órdenes activas" value={inProgress.length} onClick={() => setTab("orders")} />
+      <KPI title="Listas para retirar" value={ready} onClick={() => setTab("orders")} />
+      <KPI title="Pagos pendientes" value={unpaid} onClick={() => setTab("orders")} />
+      <KPI title="Stock bajo" value={lowStock.length} onClick={() => setTab("inventory")} />
+
+      <div className="md:col-span-2 bg-white rounded-2xl p-4 shadow-sm">
+        <div className="font-semibold mb-2">Hoy — {today}</div>
+        <div className="space-y-2 max-h-72 overflow-auto pr-1">
+          {inProgress.length === 0 && <div className="text-slate-500">Sin órdenes activas.</div>}
+          {inProgress.slice(0, 8).map(o => (<OrderRow key={o.id} order={o} compact />))}
+        </div>
+      </div>
+
+      <div className="md:col-span-2 bg-white rounded-2xl p-4 shadow-sm">
+        <div className="font-semibold mb-2">Inventario con alerta</div>
+        <div className="space-y-2">
+          {lowStock.length === 0 && <div className="text-slate-500">Todo en orden.</div>}
+          {lowStock.map(i => (
+            <div key={i.id} className="flex items-center justify-between border rounded-xl p-2">
+              <div>
+                <div className="font-medium">{i.name} <span className="text-xs text-slate-500">({i.sku})</span></div>
+                <div className="text-xs text-slate-500">Stock {i.stock} • Mín {i.min}</div>
+              </div>
+              <button className="px-3 py-1.5 rounded-xl border hover:bg-slate-100" onClick={() => setTab("inventory")}>Revisar</button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function KPI({ title, value, onClick }) {
+  return (
+    <button onClick={onClick} className="bg-white rounded-2xl p-4 text-left shadow-sm hover:shadow-md transition">
+      <div className="text-xs text-slate-500">{title}</div>
+      <div className="text-3xl font-semibold">{value}</div>
+    </button>
+  );
+}
+
+function OrdersPanel({ orders, setOrders, clients, inventory, setInventory, settings }) {
+  const [query, setQuery] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState("active");
+  const [editing, setEditing] = React.useState(null);
+
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return orders
+      .filter(o => {
+        const active = statusFilter === "active" ? o.status !== "delivered" : statusFilter === "all" ? true : o.status === statusFilter;
+        return active;
+      })
+      .filter(o =>
+        !q || `${o.ticket}`.includes(q) || (o.client?.name || "").toLowerCase().includes(q) || (o.bike?.model || "").toLowerCase().includes(q)
+      )
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }, [orders, query, statusFilter]);
+
+  function newOrder() {
+    const ticket = nextTicket(orders);
+    const o = {
+      id: uid("o"),
+      ticket,
+      createdAt: Date.now(),
+      client: null,
+      bike: { brand: "", model: "", color: "", notes: "" },
+      tasks: [],
+      parts: [],
+      status: "pending",
+      payment: "unpaid",
+      labor: settings.laborRate || 0,
+      readyAt: null,
+      deliveredAt: null,
+    };
+    setOrders([o, ...orders]);
+    setEditing(o.id);
+  }
+
+  function setOrder(id, patch) { setOrders(orders.map(o => (o.id === id ? { ...o, ...patch } : o))); }
+  function removeOrder(id) { if (!confirm("¿Eliminar orden?")) return; setOrders(orders.filter(o => o.id !== id)); }
+  function totalOrder(o) { const parts = o.parts.reduce((s, it) => s + (it.qty * it.price), 0); const tasks = o.tasks.reduce((s, t) => s + (t.price || 0), 0); return parts + tasks + (o.labor || 0); }
+
+  function pickPart(order) {
+    const name = prompt("Nombre del repuesto (buscará coincidencias)");
+    if (!name) return;
+    const matches = inventory.filter(i => i.name.toLowerCase().includes(name.toLowerCase()));
+    let chosen = matches[0] || null;
+    if (!chosen) { alert("No encontrado en inventario. Primero créalo en la pestaña Inventario."); return; }
+    const qty = Number(prompt("Cantidad", "1")) || 1;
+    if (qty > chosen.stock) { alert("Stock insuficiente. Se agregará lo disponible."); }
+    const useQty = Math.min(qty, chosen.stock);
+    setInventory(inventory.map(i => (i.id === chosen.id ? { ...i, stock: Math.max(0, i.stock - useQty) } : i)));
+    const line = { id: uid("pp"), partId: chosen.id, name: chosen.name, price: chosen.price, qty: useQty };
+    setOrder(order.id, { parts: [...order.parts, line] });
+  }
+
+  function addTask(order) {
+    const name = prompt("Trabajo/servicio (ej: Ajuste frenos)");
+    if (!name) return;
+    const price = Number(prompt("Precio mano de obra para esta tarea", settings.laborRate.toString())) || 0;
+    const t = { id: uid("t"), name, price };
+    setOrder(order.id, { tasks: [...order.tasks, t] });
+  }
+
+  function shareWhatsApp(o) {
+    const lines = [];
+    lines.push(`*${settings.shopName || "BikeShop Matías"}*`);
+    lines.push(`Orden #${o.ticket}`);
+    lines.push(`Cliente: ${o.client?.name || "-"}`);
+    if (o.bike?.brand || o.bike?.model) lines.push(`Bici: ${o.bike.brand || ""} ${o.bike.model || ""}`.trim());
+    if (o.tasks.length) { lines.push("Trabajos:"); o.tasks.forEach(t => lines.push(`• ${t.name} — ${pesoCLP(t.price)}`)); }
+    if (o.parts.length) { lines.push("Repuestos:"); o.parts.forEach(p => lines.push(`• ${p.name} x${p.qty} — ${pesoCLP(p.price * p.qty)}`)); }
+    lines.push(`Mano de obra base: ${pesoCLP(o.labor)}`);
+    lines.push(`_Total: ${pesoCLP(totalOrder(o))}_`);
+    const url = `https://wa.me/?text=${encodeURIComponent(lines.join("\\n"))}`;
+    window.open(url, "_blank");
+  }
+
+  return (
+    <div className="bg-white rounded-2xl p-4 shadow-sm">
+      <div className="flex flex-col md:flex-row gap-2 md:items-center md:justify-between">
+        <div className="flex gap-2 items-center">
+          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar por ticket, cliente o modelo" className="px-3 py-2 rounded-xl border w-64" />
+          <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="px-3 py-2 rounded-xl border">
+            <option value="active">Activas</option>
+            <option value="pending">Pendientes</option>
+            <option value="in_progress">En reparación</option>
+            <option value="ready">Listas</option>
+            <option value="delivered">Entregadas</option>
+            <option value="all">Todas</option>
+          </select>
+        </div>
+        <button onClick={newOrder} className="px-4 py-2 rounded-xl bg-slate-900 text-white hover:bg-black">+ Nueva orden</button>
+      </div>
+
+      <div className="mt-3 space-y-2 max-h-[60vh] overflow-auto pr-1">
+        {filtered.map(o => (
+          <div key={o.id} className="border rounded-2xl p-3 hover:shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 justify-between">
+              <div className="flex items-center gap-3">
+                <div className="font-semibold">#{o.ticket}</div>
+                <StatusPill type="status" value={o.status} />
+                <StatusPill type="payment" value={o.payment} />
+              </div>
+              <div className="flex gap-2">
+                <button onClick={() => setEditing(editing === o.id ? null : o.id)} className="px-3 py-1.5 rounded-xl border">{editing === o.id ? "Ocultar" : "Editar"}</button>
+                <button onClick={() => shareWhatsApp(o)} className="px-3 py-1.5 rounded-xl border">WhatsApp</button>
+                <button onClick={() => window.print()} className="px-3 py-1.5 rounded-xl border">Imprimir</button>
+                <button onClick={() => removeOrder(o.id)} className="px-3 py-1.5 rounded-xl border text-rose-700">Eliminar</button>
+              </div>
+            </div>
+
+            <div className="text-sm text-slate-600 mt-1">
+              {o.client?.name ? (<><span className="font-medium">{o.client.name}</span>{o.bike?.model && <> • {o.bike.brand} {o.bike.model}</>}</>) : (<span className="italic">Sin cliente asignado</span>)}
+            </div>
+
+            {editing === o.id && (
+              <div className="mt-3 grid md:grid-cols-3 gap-3 print:grid-cols-3">
+                <div className="col-span-1 border rounded-xl p-3">
+                  <div className="font-medium mb-2">Cliente</div>
+                  <ClientPicker clients={clients} value={o.client} onPick={c => setOrder(o.id, { client: c })} />
+                  <div className="mt-3 font-medium mb-1">Bicicleta</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input placeholder="Marca" value={o.bike.brand} onChange={e => setOrder(o.id, { bike: { ...o.bike, brand: e.target.value } })} className="px-2 py-2 rounded-xl border" />
+                    <input placeholder="Modelo" value={o.bike.model} onChange={e => setOrder(o.id, { bike: { ...o.bike, model: e.target.value } })} className="px-2 py-2 rounded-xl border" />
+                    <input placeholder="Color" value={o.bike.color} onChange={e => setOrder(o.id, { bike: { ...o.bike, color: e.target.value } })} className="px-2 py-2 rounded-xl border" />
+                    <input placeholder="Notas" value={o.bike.notes} onChange={e => setOrder(o.id, { bike: { ...o.bike, notes: e.target.value } })} className="px-2 py-2 rounded-xl border col-span-2" />
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <select value={o.status} onChange={e => setOrder(o.id, { status: e.target.value })} className="px-2 py-2 rounded-xl border">
+                      {STATUSES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                    <select value={o.payment} onChange={e => setOrder(o.id, { payment: e.target.value })} className="px-2 py-2 rounded-xl border">
+                      {PAYMENT.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="col-span-1 border rounded-xl p-3 flex flex-col">
+                  <div className="font-medium mb-2">Trabajos</div>
+                  <div className="space-y-2 flex-1 overflow-auto">
+                    {o.tasks.map(t => (
+                      <LineRow key={t.id} title={t.name} subtitle="Servicio" amount={t.price}
+                               onRemove={() => setOrder(o.id, { tasks: o.tasks.filter(x => x.id !== t.id) })} />
+                    ))}
+                  </div>
+                  <div className="flex gap-2 mt-2">
+                    <button onClick={() => addTask(o)} className="px-3 py-1.5 rounded-xl border w-full">+ Añadir trabajo</button>
+                  </div>
+                </div>
+
+                <div className="col-span-1 border rounded-xl p-3 flex flex-col">
+                  <div className="font-medium mb-2">Repuestos</div>
+                  <div className="space-y-2 flex-1 overflow-auto">
+                    {o.parts.map(p => (
+                      <LineRow key={p.id} title={`${p.name} x${p.qty}`} subtitle="Repuesto" amount={p.qty * p.price}
+                               onRemove={() => setOrder(o.id, { parts: o.parts.filter(x => x.id !== p.id) })} />
+                    ))}
+                  </div>
+                  <div className="flex gap-2 mt-2">
+                    <button onClick={() => pickPart(o)} className="px-3 py-1.5 rounded-xl border w-full">+ Añadir repuesto</button>
+                  </div>
+                </div>
+
+                <div className="col-span-3 border rounded-xl p-3">
+                  <div className="flex flex-wrap items-end gap-3 justify-between">
+                    <div>
+                      <div className="text-sm text-slate-500">Mano de obra base</div>
+                      <input type="number" value={o.labor} onChange={e => setOrder(o.id, { labor: Number(e.target.value) })} className="px-3 py-2 rounded-xl border w-40" />
+                    </div>
+                    <div className="text-right">
+                      <div className="text-sm text-slate-500">Total estimado</div>
+                      <div className="text-3xl font-semibold">{pesoCLP(totalOrder(o))}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+        {filtered.length === 0 && (<div className="text-slate-500 text-center py-10">No hay resultados.</div>)}
+      </div>
+    </div>
+  );
+}
+
+function OrderRow({ order, compact }) {
+  const status = STATUSES.find(s => s.id === order.status);
+  const pay = PAYMENT.find(p => p.id === order.payment);
+  return (
+    <div className={`flex items-center justify-between border rounded-xl ${compact ? "p-2" : "p-3"}`}>
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="font-semibold shrink-0">#{order.ticket}</div>
+        <div className={`text-xs px-2 py-1 rounded-full ${status?.color}`}>{status?.label}</div>
+        <div className={`text-xs px-2 py-1 rounded-full ${pay?.color}`}>{pay?.label}</div>
+        <div className="truncate text-sm text-slate-600">{order.client?.name || "Sin cliente"}{order.bike?.model && <> • {order.bike.brand} {order.bike.model}</>}</div>
+      </div>
+      <div className="text-sm text-slate-600">{new Date(order.createdAt).toLocaleDateString("es-CL")}</div>
+    </div>
+  );
+}
+
+function StatusPill({ type, value }) {
+  const source = type === "status" ? STATUSES : PAYMENT;
+  const obj = source.find(s => s.id === value);
+  return <span className={`text-xs px-2 py-1 rounded-full ${obj?.color}`}>{obj?.label}</span>;
+}
+
+function LineRow({ title, subtitle, amount, onRemove }) {
+  return (
+    <div className="flex items-center justify-between border rounded-xl p-2">
+      <div>
+        <div className="font-medium">{title}</div>
+        <div className="text-xs text-slate-500">{subtitle}</div>
+      </div>
+      <div className="flex items-center gap-2">
+        <div className="font-semibold">{pesoCLP(amount)}</div>
+        <button onClick={onRemove} className="px-2 py-1 text-sm rounded-lg border text-rose-700">Quitar</button>
+      </div>
+    </div>
+  );
+}
+
+function ClientPicker({ clients, value, onPick }) {
+  const [q, setQ] = React.useState("");
+  const [creating, setCreating] = React.useState(false);
+  const [draft, setDraft] = React.useState({ name: "", phone: "", email: "" });
+
+  const filtered = React.useMemo(() => {
+    const query = q.toLowerCase();
+    return clients.filter(c => !query || c.name.toLowerCase().includes(query) || (c.phone || "").includes(query));
+  }, [clients, q]);
+
+  return (
+    <div>
+      {value ? (
+        <div className="border rounded-xl p-2 flex items-center justify-between">
+          <div>
+            <div className="font-medium">{value.name}</div>
+            <div className="text-xs text-slate-500">{value.phone} {value.email && `• ${value.email}`}</div>
+          </div>
+          <button className="px-3 py-1.5 rounded-xl border" onClick={() => onPick(null)}>Cambiar</button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar cliente…" className="px-3 py-2 rounded-xl border w-full" />
+          <div className="max-h-40 overflow-auto space-y-1 pr-1">
+            {filtered.map(c => (
+              <button key={c.id} className="w-full text-left border rounded-xl p-2 hover:bg-slate-50" onClick={() => onPick(c)}>
+                <div className="font-medium">{c.name}</div>
+                <div className="text-xs text-slate-500">{c.phone} {c.email && `• ${c.email}`}</div>
+              </button>
+            ))}
+            {filtered.length === 0 && <div className="text-sm text-slate-500">No hay coincidencias.</div>}
+          </div>
+          {!creating ? (
+            <button className="px-3 py-1.5 rounded-xl border" onClick={() => setCreating(true)}>+ Nuevo cliente</button>
+          ) : (
+            <div className="space-y-2">
+              <input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="Nombre" className="px-3 py-2 rounded-xl border w-full" />
+              <input value={draft.phone} onChange={e => setDraft({ ...draft, phone: e.target.value })} placeholder="Teléfono" className="px-3 py-2 rounded-xl border w-full" />
+              <input value={draft.email} onChange={e => setDraft({ ...draft, email: e.target.value })} placeholder="Email" className="px-3 py-2 rounded-xl border w-full" />
+              <div className="flex gap-2">
+                <button className="px-3 py-1.5 rounded-xl border" onClick={() => setCreating(false)}>Cancelar</button>
+                <button className="px-3 py-1.5 rounded-xl bg-slate-900 text-white" onClick={() => {
+                  if (!draft.name.trim()) return alert("Nombre requerido");
+                  const c = { ...draft, id: uid("c") };
+                  const current = loadLS(LS_KEYS.clients, []);
+                  const updated = [c, ...current];
+                  saveLS(LS_KEYS.clients, updated);
+                  setDraft({ name: "", phone: "", email: "" });
+                  setCreating(false);
+                  onPick(c);
+                }}>Guardar y seleccionar</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ClientsPanel({ clients, setClients, orders }) {
+  const [q, setQ] = React.useState("");
+  const filtered = React.useMemo(() => {
+    const query = q.toLowerCase();
+    return clients.filter(c => !query || c.name.toLowerCase().includes(query) || (c.phone || "").includes(query));
+  }, [clients, q]);
+
+  function addClient() {
+    const name = prompt("Nombre del cliente");
+    if (!name) return;
+    const phone = prompt("Teléfono (opcional)") || "";
+    const email = prompt("Email (opcional)") || "";
+    setClients([{ id: uid("c"), name, phone, email }, ...clients]);
+  }
+
+  function removeClient(id) {
+    if (!confirm("¿Eliminar cliente?")) return;
+    setClients(clients.filter(c => c.id !== id));
+  }
+
+  return (
+    <div className="bg-white rounded-2xl p-4 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar cliente…" className="px-3 py-2 rounded-xl border w-64" />
+        <button onClick={addClient} className="px-4 py-2 rounded-xl bg-slate-900 text-white">+ Nuevo cliente</button>
+      </div>
+
+      <div className="mt-3 grid md:grid-cols-2 gap-3 max-h-[60vh] overflow-auto pr-1">
+        {filtered.map(c => (
+          <div key={c.id} className="border rounded-2xl p-3">
+            <div className="font-medium">{c.name}</div>
+            <div className="text-sm text-slate-600">{c.phone} {c.email && `• ${c.email}`}</div>
+            <div className="text-xs text-slate-500 mt-1">Órdenes: {orders.filter(o => o.client?.id === c.id).length}</div>
+            <div className="mt-2 flex gap-2">
+              <button className="px-3 py-1.5 rounded-xl border" onClick={() => {
+                const name = prompt("Editar nombre", c.name) || c.name;
+                const phone = prompt("Editar teléfono", c.phone || "") || c.phone;
+                const email = prompt("Editar email", c.email || "") || c.email;
+                setClients(clients.map(x => x.id === c.id ? { ...x, name, phone, email } : x));
+              }}>Editar</button>
+              <button className="px-3 py-1.5 rounded-xl border text-rose-700" onClick={() => removeClient(c.id)}>Eliminar</button>
+            </div>
+          </div>
+        ))}
+        {filtered.length === 0 && <div className="text-slate-500">Sin clientes.</div>}
+      </div>
+    </div>
+  );
+}
+
+function InventoryPanel({ inventory, setInventory }) {
+  const [q, setQ] = React.useState("");
+  const filtered = React.useMemo(() => {
+    const query = q.toLowerCase();
+    return inventory.filter(i => !query || i.name.toLowerCase().includes(query) || (i.sku || "").toLowerCase().includes(query));
+  }, [inventory, q]);
+
+  function addItem() {
+    const name = prompt("Nombre del repuesto");
+    if (!name) return;
+    const sku = prompt("SKU (opcional)") || "";
+    const stock = Number(prompt("Stock inicial", "1")) || 0;
+    const min = Number(prompt("Stock mínimo (alerta)", "1")) || 0;
+    const price = Number(prompt("Precio unitario", "0")) || 0;
+    setInventory([{ id: uid("p"), name, sku, stock, min, price }, ...inventory]);
+  }
+
+  function removeItem(id) {
+    if (!confirm("¿Eliminar repuesto?")) return;
+    setInventory(inventory.filter(i => i.id !== id));
+  }
+
+  return (
+    <div className="bg-white rounded-2xl p-4 shadow-sm">
+      <div className="flex items-center justify_between gap-2">
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar repuesto…" className="px-3 py-2 rounded-xl border w-64" />
+        <button onClick={addItem} className="px-4 py-2 rounded-xl bg-slate-900 text-white">+ Nuevo repuesto</button>
+      </div>
+      <div className="mt-3 grid md:grid-cols-2 gap-3 max-h-[60vh] overflow-auto pr-1">
+        {filtered.map(i => (
+          <div key={i.id} className="border rounded-2xl p-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="font-medium">{i.name} <span className="text-xs text-slate-500">({i.sku})</span></div>
+                <div className="text-xs text-slate-500">Stock {i.stock} • Mín {i.min}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-xs text-slate-500">Precio</div>
+                <div className="font-semibold">{pesoCLP(i.price)}</div>
+              </div>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button className="px-3 py-1.5 rounded-xl border" onClick={() => setInventory(inventory.map(x => x.id === i.id ? { ...x, stock: x.stock + 1 } : x))}>+1</button>
+              <button className="px-3 py-1.5 rounded-xl border" onClick={() => setInventory(inventory.map(x => x.id === i.id ? { ...x, stock: Math.max(0, x.stock - 1) } : x))}>-1</button>
+              <button className="px-3 py-1.5 rounded-xl border" onClick={() => {
+                const stock = Number(prompt("Nuevo stock", i.stock.toString())) || i.stock;
+                const min = Number(prompt("Nuevo mínimo", i.min.toString())) || i.min;
+                const price = Number(prompt("Nuevo precio", i.price.toString())) || i.price;
+                setInventory(inventory.map(x => x.id === i.id ? { ...x, stock, min, price } : x));
+              }}>Editar</button>
+              <button className="px-3 py-1.5 rounded-xl border text-rose-700" onClick={() => removeItem(i.id)}>Eliminar</button>
+            </div>
+          </div>
+        ))}
+        {filtered.length === 0 and <div className="text-slate-500">Sin repuestos.</div>}
+      </div>
+    </div>
+  );
+}
+
+function SettingsPanel({ settings, setSettings }) {
+  return (
+    <div className="bg-white rounded-2xl p-4 shadow-sm max-w-2xl">
+      <div className="grid md:grid-cols-2 gap-3">
+        <div>
+          <div className="text-sm text-slate-500">Nombre del taller</div>
+          <input value={settings.shopName} onChange={e => setSettings({ ...settings, shopName: e.target.value })} className="px-3 py-2 rounded-xl border w-full" />
+        </div>
+        <div>
+          <div className="text-sm text-slate-500">Teléfono</div>
+          <input value={settings.shopPhone} onChange={e => setSettings({ ...settings, shopPhone: e.target.value })} className="px-3 py-2 rounded-xl border w-full" />
+        </div>
+        <div className="md:col-span-2">
+          <div className="text-sm text-slate-500">Dirección</div>
+          <input value={settings.shopAddress} onChange={e => setSettings({ ...settings, shopAddress: e.target.value })} className="px-3 py-2 rounded-xl border w-full" />
+        </div>
+        <div>
+          <div className="text-sm text-slate-500">Tarifa de mano de obra por defecto</div>
+          <input type="number" value={settings.laborRate} onChange={e => setSettings({ ...settings, laborRate: Number(e.target.value) })} className="px-3 py-2 rounded-xl border w-full" />
+        </div>
+      </div>
+      <div className="mt-4 text-sm text-slate-500">Consejo: usa la pestaña <span className="font-medium">Respaldo</span> para exportar tus datos antes de cerrar sesión o cambiar de dispositivo.</div>
+    </div>
+  );
+}
+
+function BackupPanel({ state, setState }) {
+  const fileRef = React.useRef(null);
+  function exportJSON() {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bikeshoplite_backup_${new Date().toISOString().slice(0,10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+  function importJSON(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (!data) throw new Error("Archivo inválido");
+        setState.setOrders(Array.isArray(data.orders) ? data.orders : []);
+        setState.setClients(Array.isArray(data.clients) ? data.clients : []);
+        setState.setInventory(Array.isArray(data.inventory) ? data.inventory : []);
+        setState.setSettings(data.settings || {});
+        alert("Datos importados correctamente");
+      } catch (e) { alert("No se pudo leer el archivo: " + e.message); }
+    };
+    reader.readAsText(file);
+  }
+  return (
+    <div className="bg-white rounded-2xl p-4 shadow-sm max-w-2xl">
+      <div className="font-medium mb-2">Respaldo de datos</div>
+      <div className="space-y-2">
+        <button onClick={exportJSON} className="px-4 py-2 rounded-xl bg-slate-900 text-white">Exportar JSON</button>
+        <div>
+          <input ref={fileRef} type="file" accept="application/json" className="hidden" onChange={e => e.target.files?.[0] && importJSON(e.target.files[0])} />
+          <button onClick={() => fileRef.current?.click()} className="px-4 py-2 rounded-xl border">Importar JSON…</button>
+        </div>
+      </div>
+      <div className="text-sm text-slate-500 mt-3">El respaldo incluye órdenes, clientes, inventario y ajustes. Úsalo para migrar entre dispositivos.</div>
+    </div>
+  );
+}
+
+function Footer() { return (<footer className="text-center text-xs text-slate-500 py-8">Hecho para Matías — BikeShop Lite · v0.2 PWA</footer>); }
+function nextTicket(orders) { const max = orders.reduce((m, o) => Math.max(m, Number(o.ticket) || 0), 0); return String(max + 1).padStart(4, "0"); }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
